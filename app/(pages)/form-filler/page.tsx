@@ -23,7 +23,7 @@ import {
   Check,
   Trophy,
   Download,
-  FileJson
+  Code
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import ExportJsonModal from '@/components/FormFiller/ExportJsonModal';
@@ -1225,7 +1225,7 @@ export default function GoogleFormAutoFillerPage() {
                         className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-text-primary transition-all duration-200 active:scale-95 flex items-center gap-1.5"
                         title="Xem trước và sao chép JSON cấu trúc câu hỏi"
                       >
-                        <FileJson className="w-3.5 h-3.5 text-accent" />
+                        <Code className="w-3.5 h-3.5 text-accent" />
                         <span>Xem JSON</span>
                       </button>
 
