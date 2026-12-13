@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   Bot, 
   Play, 
@@ -21,9 +21,12 @@ import {
   ArrowRight,
   ArrowLeft,
   Check,
-  Trophy
+  Trophy,
+  Download,
+  FileJson
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import ExportJsonModal from '@/components/FormFiller/ExportJsonModal';
 
 interface Field {
   id: string;
@@ -115,6 +118,64 @@ export interface ExtractFormResponse {
   fbzx?: string;
   questions?: FormQuestion[];
   error?: string;
+}
+
+export interface ExportedFormJson {
+  formTitle: string;
+  sourceUrl: string;
+  actionUrl: string;
+  extractedAt: string;
+  totalQuestions: number;
+  totalEntries: number;
+  questions: FormQuestion[];
+}
+
+function buildExportFileName(title: string): string {
+  const slug = (title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+
+  const now = new Date();
+  const dateStamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  return `${slug || 'google-form'}-questions-${dateStamp}.json`;
+}
+
+function createExportJsonPayload(params: {
+  formTopic: string;
+  sourceFormUrl: string;
+  formUrl: string;
+  extractedAt: string;
+  extractedQuestions: FormQuestion[] | null;
+  fields: Field[];
+}): ExportedFormJson {
+  const { formTopic, sourceFormUrl, formUrl, extractedAt, extractedQuestions, fields } = params;
+  const questionsPayload: FormQuestion[] =
+    extractedQuestions && extractedQuestions.length > 0
+      ? extractedQuestions
+      : fields.map((f) => {
+          const opts = getFieldOptionsList(f);
+          return {
+            title: f.label,
+            type: f.type,
+            entryId: f.entryId,
+            options: opts.length > 0 ? opts : null,
+          };
+        });
+
+  return {
+    formTitle: formTopic.trim() || 'Google Form',
+    sourceUrl: sourceFormUrl || formUrl,
+    actionUrl: formUrl,
+    extractedAt: extractedAt || new Date().toISOString(),
+    totalQuestions: questionsPayload.length,
+    totalEntries: fields.length,
+    questions: questionsPayload,
+  };
 }
 
 function parseFieldOptions(optionsStr?: string): string[] {
@@ -241,6 +302,10 @@ export default function GoogleFormAutoFillerPage() {
   
   // Fields state - Default EMPTY as requested by user
   const [fields, setFields] = useState<Field[]>([]);
+  const [extractedQuestions, setExtractedQuestions] = useState<FormQuestion[] | null>(null);
+  const [sourceFormUrl, setSourceFormUrl] = useState<string>('');
+  const [extractedAt, setExtractedAt] = useState<string>('');
+  const [showJsonModal, setShowJsonModal] = useState<boolean>(false);
 
   // AI Prompt State
   const [formTopic, setFormTopic] = useState<string>('');
@@ -365,9 +430,13 @@ export default function GoogleFormAutoFillerPage() {
 
       if (newFields.length > 0) {
         setFields(newFields);
+        setExtractedQuestions(json.questions);
+        setSourceFormUrl(trimmed);
+        setExtractedAt(new Date().toISOString());
         addLog(`🎉 Đã trích xuất ${newFields.length} câu hỏi từ Google Form!`, 'success');
         toast.success(`Đã trích xuất ${newFields.length} câu hỏi!`);
       } else {
+        setExtractedQuestions(null);
         toast.error('Không tìm thấy câu hỏi trong Form.');
       }
     } catch (err: unknown) {
@@ -424,6 +493,9 @@ export default function GoogleFormAutoFillerPage() {
 
       if (extractedFields.length > 0) {
         setFields(extractedFields);
+        setExtractedQuestions(null);
+        setSourceFormUrl(trimmed);
+        setExtractedAt(new Date().toISOString());
         addLog(`Đã tự động trích xuất ${extractedFields.length} Entry ID từ liên kết!`, 'success');
         toast.success(`Đã trích xuất ${extractedFields.length} Entry ID!`);
       } else {
@@ -470,11 +542,106 @@ export default function GoogleFormAutoFillerPage() {
 
   const clearAllFields = () => {
     setFields([]);
+    setExtractedQuestions(null);
+    setSourceFormUrl('');
+    setExtractedAt('');
     setPreviewRows([]);
   };
 
+  const buildExportJsonPayload = (): ExportedFormJson =>
+    createExportJsonPayload({
+      formTopic,
+      sourceFormUrl,
+      formUrl,
+      extractedAt,
+      extractedQuestions,
+      fields,
+    });
+
+  const handleExportJson = () => {
+    if (fields.length === 0) {
+      toast.error('Chưa có dữ liệu câu hỏi để xuất JSON!');
+      return;
+    }
+
+    const payload = buildExportJsonPayload();
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const fileName = buildExportFileName(payload.formTitle);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 100);
+
+    addLog(`Đã xuất file JSON (${fileName}) gồm ${payload.totalQuestions} câu hỏi.`, 'success');
+    toast.success(`Đã xuất file ${fileName}!`);
+  };
+
+  const handleCopyJson = async (): Promise<boolean> => {
+    if (fields.length === 0) {
+      toast.error('Chưa có dữ liệu câu hỏi để sao chép!');
+      return false;
+    }
+
+    const payload = buildExportJsonPayload();
+    const jsonStr = JSON.stringify(payload, null, 2);
+
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(jsonStr);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+      toast.success('Đã sao chép JSON vào bộ nhớ tạm!');
+      return true;
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = jsonStr;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (!copied) {
+          throw new Error('Fallback copy failed');
+        }
+        toast.success('Đã sao chép JSON vào bộ nhớ tạm!');
+        return true;
+      } catch {
+        toast.error('Không thể sao chép JSON!');
+        return false;
+      }
+    }
+  };
+
+  const jsonPreviewData = useMemo(() => {
+    if (fields.length === 0) return null;
+    const payload = createExportJsonPayload({
+      formTopic,
+      sourceFormUrl,
+      formUrl,
+      extractedAt,
+      extractedQuestions,
+      fields,
+    });
+    return {
+      content: JSON.stringify(payload, null, 2),
+      fileName: buildExportFileName(payload.formTitle),
+      questionCount: payload.totalQuestions,
+    };
+  }, [formTopic, sourceFormUrl, formUrl, extractedAt, extractedQuestions, fields]);
+
   // Preset templates with exact Google Form question types
   const loadPresetTemplate = (type: 'student' | 'product' | 'event') => {
+    setExtractedQuestions(null);
+    setSourceFormUrl('');
+    setExtractedAt('');
     if (type === 'student') {
       setFormUrl('https://docs.google.com/forms/d/e/1FAIpQLSc_EXAMPLE_ID_HERE/formResponse');
       setFormTopic('Khảo sát đánh giá trải nghiệm học tập của Sinh viên');
@@ -1038,7 +1205,7 @@ export default function GoogleFormAutoFillerPage() {
             {/* Right Box: Visual Extracted Form Structure Viewer (7 Cols) */}
             <div className="lg:col-span-7 space-y-4">
               <div className="card-glass rounded-2xl p-4 space-y-3 shadow-lg flex flex-col min-h-[380px]">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
                   <div className="flex items-center gap-2">
                     <h2 className="font-black text-xs uppercase tracking-wider flex items-center gap-1.5 text-accent">
                       <ListChecks className="w-3.5 h-3.5" /> 2. Cấu trúc Form đã trích xuất
@@ -1049,6 +1216,30 @@ export default function GoogleFormAutoFillerPage() {
                       </span>
                     )}
                   </div>
+
+                  {fields.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowJsonModal(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-text-primary transition-all duration-200 active:scale-95 flex items-center gap-1.5"
+                        title="Xem trước và sao chép JSON cấu trúc câu hỏi"
+                      >
+                        <FileJson className="w-3.5 h-3.5 text-accent" />
+                        <span>Xem JSON</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleExportJson}
+                        className="px-2.5 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/30 text-[11px] font-bold text-accent transition-all duration-200 active:scale-95 flex items-center gap-1.5"
+                        title="Tải xuống file .json cấu trúc câu hỏi đã trích xuất"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Xuất JSON</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Read-only Question Structure Viewer */}
@@ -1531,6 +1722,19 @@ export default function GoogleFormAutoFillerPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* JSON Export Preview Modal */}
+      {jsonPreviewData && (
+        <ExportJsonModal
+          isOpen={showJsonModal}
+          onClose={() => setShowJsonModal(false)}
+          jsonContent={jsonPreviewData.content}
+          fileName={jsonPreviewData.fileName}
+          questionCount={jsonPreviewData.questionCount}
+          onDownload={handleExportJson}
+          onCopy={handleCopyJson}
+        />
       )}
     </div>
   );
